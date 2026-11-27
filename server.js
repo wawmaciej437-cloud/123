@@ -25,7 +25,7 @@ if (!ADMIN_SECRET) {
 
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false } // Render wymaga SSL do Postgresa
+    ssl: { rejectUnauthorized: false }
 });
 
 async function initDb() {
@@ -35,9 +35,17 @@ async function initDb() {
             license_key TEXT UNIQUE NOT NULL,
             hwid TEXT,
             created_at TIMESTAMPTZ DEFAULT now(),
-            bound_at TIMESTAMPTZ
+            bound_at TIMESTAMPTZ,
+            duration_seconds BIGINT
         )
     `);
+
+    // Bezpieczna migracja jeśli tabela już istniała bez duration_seconds
+    await pool.query(`
+        ALTER TABLE license_keys
+        ADD COLUMN IF NOT EXISTS duration_seconds BIGINT
+    `);
+
     console.log('Baza gotowa.');
 }
 
@@ -91,7 +99,7 @@ app.post(['/activate', '/verify'], async (req, res) => {
 
     try {
         const result = await pool.query(
-            'SELECT license_key, hwid FROM license_keys WHERE license_key = $1',
+            'SELECT license_key, hwid, bound_at, duration_seconds FROM license_keys WHERE license_key = $1',
             [key]
         );
 
@@ -99,24 +107,39 @@ app.post(['/activate', '/verify'], async (req, res) => {
             return res.status(403).json({ status: 'invalid' });
         }
 
-        const row = result.rows[0];
+        let row = result.rows[0];
 
         if (row.hwid && row.hwid !== hwid) {
             return res.status(403).json({ status: 'invalid' });
         }
 
         if (!row.hwid) {
-            await pool.query(
-                'UPDATE license_keys SET hwid = $1, bound_at = now() WHERE license_key = $2',
+            const upd = await pool.query(
+                'UPDATE license_keys SET hwid = $1, bound_at = now() WHERE license_key = $2 RETURNING license_key, hwid, bound_at, duration_seconds',
                 [hwid, key]
             );
+            row = upd.rows[0];
         }
 
-        const exp = Math.floor(Date.now() / 1000) + (2 * 60 * 60);
-        const signed = signPayload({ hwid, exp });
+        const nowSec = Math.floor(Date.now() / 1000);
+        let keyExpiresAt = null;
+
+        if (row.duration_seconds !== null && row.duration_seconds !== undefined) {
+            const boundSec = Math.floor(new Date(row.bound_at).getTime() / 1000);
+            keyExpiresAt = boundSec + Number(row.duration_seconds);
+
+            if (nowSec >= keyExpiresAt) {
+                return res.status(403).json({ status: 'expired', expires_at: keyExpiresAt });
+            }
+        }
+
+        // Token sesyjny ważny 2h, ale nie dłużej niż sam klucz
+        const sessionExp = keyExpiresAt ? Math.min(nowSec + 2 * 60 * 60, keyExpiresAt) : nowSec + 2 * 60 * 60;
+        const signed = signPayload({ hwid, exp: sessionExp, key_exp: keyExpiresAt });
 
         return res.json({
             status: 'valid',
+            expires_at: keyExpiresAt,
             payload: signed.payload,
             signature: signed.signature
         });
@@ -126,10 +149,10 @@ app.post(['/activate', '/verify'], async (req, res) => {
     }
 });
 
-// --- Panel admina: dodawanie nowych kluczy ---
-// POST /admin/add-key   body: { "secret": "...", "key": "NOWY-KLUCZ-1234" }
+// --- Panel admina: dodawanie nowego klucza ---
+// body: { "secret": "...", "key": "...", "durationSeconds": 86400 | null }
 app.post('/admin/add-key', async (req, res) => {
-    const { secret, key } = req.body || {};
+    const { secret, key, durationSeconds } = req.body || {};
 
     if (!ADMIN_SECRET || secret !== ADMIN_SECRET) {
         return res.status(403).json({ status: 'forbidden' });
@@ -138,12 +161,21 @@ app.post('/admin/add-key', async (req, res) => {
         return res.status(400).json({ status: 'error', message: 'Bad key format' });
     }
 
+    let validDuration = null;
+    if (durationSeconds !== null && durationSeconds !== undefined) {
+        const num = Number(durationSeconds);
+        if (!Number.isFinite(num) || num <= 0 || num > 10 * 365 * 24 * 3600) {
+            return res.status(400).json({ status: 'error', message: 'Bad durationSeconds' });
+        }
+        validDuration = Math.floor(num);
+    }
+
     try {
         await pool.query(
-            'INSERT INTO license_keys (license_key) VALUES ($1) ON CONFLICT DO NOTHING',
-            [key]
+            'INSERT INTO license_keys (license_key, duration_seconds) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+            [key, validDuration]
         );
-        return res.json({ status: 'ok', key });
+        return res.json({ status: 'ok', key, duration_seconds: validDuration });
     } catch (err) {
         console.error('DB error:', err);
         return res.status(500).json({ status: 'error' });
@@ -151,7 +183,6 @@ app.post('/admin/add-key', async (req, res) => {
 });
 
 // --- Panel admina: usuwanie klucza ---
-// POST /admin/delete-key   body: { "secret": "...", "key": "KLUCZ-DO-USUNIECIA" }
 app.post('/admin/delete-key', async (req, res) => {
     const { secret, key } = req.body || {};
 
@@ -174,8 +205,7 @@ app.post('/admin/delete-key', async (req, res) => {
     }
 });
 
-// --- Panel admina: lista kluczy (podglad) ---
-// GET /admin/list-keys?secret=...
+// --- Panel admina: lista kluczy ---
 app.get('/admin/list-keys', async (req, res) => {
     if (!ADMIN_SECRET || req.query.secret !== ADMIN_SECRET) {
         return res.status(403).json({ status: 'forbidden' });
@@ -183,7 +213,7 @@ app.get('/admin/list-keys', async (req, res) => {
 
     try {
         const result = await pool.query(
-            'SELECT license_key, hwid, created_at, bound_at FROM license_keys ORDER BY created_at DESC'
+            'SELECT license_key, hwid, created_at, bound_at, duration_seconds FROM license_keys ORDER BY created_at DESC'
         );
         return res.json({ status: 'ok', keys: result.rows });
     } catch (err) {
