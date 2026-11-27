@@ -1,8 +1,16 @@
 const express = require('express');
+const cors = require('cors');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 
 const app = express();
+
+app.use(cors({
+    origin: '*',
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+}));
+
 app.use(express.json());
 
 const PRIVATE_KEY = (process.env.PRIVATE_KEY || '').replace(/\\n/g, '\n');
