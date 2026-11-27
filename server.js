@@ -1,27 +1,39 @@
 const express = require('express');
 const crypto = require('crypto');
+const { Pool } = require('pg');
 
 const app = express();
 app.use(express.json());
 
-// Prywatny klucz RSA — w Render jako zmienna środowiskowa PRIVATE_KEY
-// (wklejona z prawdziwymi znakami nowej linii, Render to obsługuje)
 const PRIVATE_KEY = (process.env.PRIVATE_KEY || '').replace(/\\n/g, '\n');
+const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
 
 if (!PRIVATE_KEY.includes('BEGIN PRIVATE KEY')) {
-    console.error('BRAK PRIVATE_KEY w Environment Variables! Serwer nie wystartuje poprawnie.');
+    console.error('BRAK PRIVATE_KEY w Environment Variables!');
+}
+if (!ADMIN_SECRET) {
+    console.error('BRAK ADMIN_SECRET w Environment Variables!');
 }
 
-// --- Klucze licencyjne (na razie w pamięci, docelowo Postgres) ---
-const validKeys = new Set([
-    'AAAA-BBBB-CCCC-DDDD',
-    '1111-2222-3333-4444'
-]);
+const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false } // Render wymaga SSL do Postgresa
+});
 
-// klucz -> hwid (pierwsza aktywacja wiąże klucz z maszyną)
-const keyBindings = new Map();
+async function initDb() {
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS license_keys (
+            id SERIAL PRIMARY KEY,
+            license_key TEXT UNIQUE NOT NULL,
+            hwid TEXT,
+            created_at TIMESTAMPTZ DEFAULT now(),
+            bound_at TIMESTAMPTZ
+        )
+    `);
+    console.log('Baza gotowa.');
+}
 
-// --- Prosty rate limiting per IP ---
+// --- Rate limiting per IP ---
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 15;
 const rateMap = new Map();
@@ -34,7 +46,6 @@ function isRateLimited(ip) {
     return arr.length > RATE_MAX;
 }
 
-// --- Podpis RSA-SHA256 ---
 function signPayload(payloadObj) {
     const payloadJson = JSON.stringify(payloadObj);
     const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64');
@@ -54,47 +65,110 @@ function validateInput(key, hwid) {
     return true;
 }
 
-// Wspólna logika dla aktywacji i weryfikacji (heartbeat)
-function handleLicenseRequest(req, res) {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+function getClientIp(req) {
+    return req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+}
 
+// --- Aktywacja / heartbeat ---
+app.post(['/activate', '/verify'], async (req, res) => {
+    const ip = getClientIp(req);
     if (isRateLimited(ip)) {
         return res.status(429).json({ status: 'rate_limited' });
     }
 
     const { key, hwid } = req.body || {};
-
     if (!validateInput(key, hwid)) {
         return res.status(400).json({ status: 'error' });
     }
 
-    if (!validKeys.has(key)) {
-        return res.status(403).json({ status: 'invalid' });
+    try {
+        const result = await pool.query(
+            'SELECT license_key, hwid FROM license_keys WHERE license_key = $1',
+            [key]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(403).json({ status: 'invalid' });
+        }
+
+        const row = result.rows[0];
+
+        if (row.hwid && row.hwid !== hwid) {
+            return res.status(403).json({ status: 'invalid' });
+        }
+
+        if (!row.hwid) {
+            await pool.query(
+                'UPDATE license_keys SET hwid = $1, bound_at = now() WHERE license_key = $2',
+                [hwid, key]
+            );
+        }
+
+        const exp = Math.floor(Date.now() / 1000) + (2 * 60 * 60);
+        const signed = signPayload({ hwid, exp });
+
+        return res.json({
+            status: 'valid',
+            payload: signed.payload,
+            signature: signed.signature
+        });
+    } catch (err) {
+        console.error('DB error:', err);
+        return res.status(500).json({ status: 'error' });
+    }
+});
+
+// --- Panel admina: dodawanie nowych kluczy ---
+// POST /admin/add-key   body: { "secret": "...", "key": "NOWY-KLUCZ-1234" }
+app.post('/admin/add-key', async (req, res) => {
+    const { secret, key } = req.body || {};
+
+    if (!ADMIN_SECRET || secret !== ADMIN_SECRET) {
+        return res.status(403).json({ status: 'forbidden' });
+    }
+    if (typeof key !== 'string' || key.length < 4 || key.length > 64) {
+        return res.status(400).json({ status: 'error', message: 'Bad key format' });
     }
 
-    const bound = keyBindings.get(key);
-    if (bound && bound !== hwid) {
-        return res.status(403).json({ status: 'invalid' });
+    try {
+        await pool.query(
+            'INSERT INTO license_keys (license_key) VALUES ($1) ON CONFLICT DO NOTHING',
+            [key]
+        );
+        return res.json({ status: 'ok', key });
+    } catch (err) {
+        console.error('DB error:', err);
+        return res.status(500).json({ status: 'error' });
     }
-    if (!bound) {
-        keyBindings.set(key, hwid);
+});
+
+// --- Panel admina: lista kluczy (podglad) ---
+// GET /admin/list-keys?secret=...
+app.get('/admin/list-keys', async (req, res) => {
+    if (!ADMIN_SECRET || req.query.secret !== ADMIN_SECRET) {
+        return res.status(403).json({ status: 'forbidden' });
     }
 
-    // Token ważny 2 godziny — klient musi regularnie odświeżać
-    const exp = Math.floor(Date.now() / 1000) + (2 * 60 * 60);
-    const signed = signPayload({ hwid, exp });
-
-    return res.json({
-        status: 'valid',
-        payload: signed.payload,
-        signature: signed.signature
-    });
-}
-
-app.post('/activate', handleLicenseRequest);
-app.post('/verify', handleLicenseRequest); // heartbeat używa tej samej logiki
+    try {
+        const result = await pool.query(
+            'SELECT license_key, hwid, created_at, bound_at FROM license_keys ORDER BY created_at DESC'
+        );
+        return res.json({ status: 'ok', keys: result.rows });
+    } catch (err) {
+        console.error('DB error:', err);
+        return res.status(500).json({ status: 'error' });
+    }
+});
 
 app.get('/', (req, res) => res.send('OK'));
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`License server running on port ${PORT}`));
+
+initDb()
+    .then(() => {
+        app.listen(PORT, () => console.log(`License server running on port ${PORT}`));
+    })
+    .catch(err => {
+        console.error('Nie udalo sie zainicjowac bazy:', err);
+        process.exit(1);
+    });
