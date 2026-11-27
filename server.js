@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const app = express();
 app.use(express.json());
 
-const SECRET = "ZMIEN_TO_NA_LOSOWY_STRING_32_ZNAKI";
+const SECRET = "k9#mP2$vL8@xQ4!zR7&wN5*jH3^cB6%t";
 
 // Baza kluczy (później zastąpisz Postgresem)
 const validKeys = new Set([
