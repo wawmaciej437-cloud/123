@@ -5,16 +5,6 @@ const { Pool } = require('pg');
 const app = express();
 app.use(express.json());
 
-app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type');
-    if (req.method === 'OPTIONS') {
-        return res.sendStatus(200);
-    }
-    next();
-});
-
 const PRIVATE_KEY = (process.env.PRIVATE_KEY || '').replace(/\\n/g, '\n');
 const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
 
@@ -146,6 +136,30 @@ app.post('/admin/add-key', async (req, res) => {
             [key]
         );
         return res.json({ status: 'ok', key });
+    } catch (err) {
+        console.error('DB error:', err);
+        return res.status(500).json({ status: 'error' });
+    }
+});
+
+// --- Panel admina: usuwanie klucza ---
+// POST /admin/delete-key   body: { "secret": "...", "key": "KLUCZ-DO-USUNIECIA" }
+app.post('/admin/delete-key', async (req, res) => {
+    const { secret, key } = req.body || {};
+
+    if (!ADMIN_SECRET || secret !== ADMIN_SECRET) {
+        return res.status(403).json({ status: 'forbidden' });
+    }
+    if (typeof key !== 'string' || key.length < 1) {
+        return res.status(400).json({ status: 'error', message: 'Bad key' });
+    }
+
+    try {
+        const result = await pool.query(
+            'DELETE FROM license_keys WHERE license_key = $1',
+            [key]
+        );
+        return res.json({ status: 'ok', deleted: result.rowCount > 0 });
     } catch (err) {
         console.error('DB error:', err);
         return res.status(500).json({ status: 'error' });
