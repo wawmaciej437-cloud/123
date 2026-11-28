@@ -407,18 +407,23 @@ app.get('/admin/list-keys', requireAdmin, async (_req, res) => {
     try {
         const result = await pool.query(
             `SELECT id, license_key, hwid, created_at, bound_at, duration_seconds
-             FROM license_keys ORDER BY created_at DESC LIMIT 1000`
+             FROM license_keys
+             ORDER BY created_at DESC
+             LIMIT 1000`
         );
-        // Nie zwracamy pełnych kluczy w panelu/listingu — ogranicza wyciek przez logi/UI.
+
         const keys = result.rows.map((row) => ({
             id: row.id,
-            license_key: `${row.license_key.slice(0, 3)}…${row.license_key.slice(-3)}`,
+            license_key: row.license_key,
             hwid: row.hwid,
             created_at: row.created_at,
             bound_at: row.bound_at,
             duration_seconds: row.duration_seconds
         }));
+
+        res.set('Cache-Control', 'no-store');
         return res.json({ status: 'ok', keys });
+
     } catch (error) {
         console.error('List keys failure:', error.message);
         return res.status(500).json({ status: 'error' });
