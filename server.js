@@ -165,21 +165,28 @@ async function requireAdmin(req, res, next) {
     try {
         const ip = getClientIp(req);
         const bucketId = rateBucketId('admin_login', ip);
-        const limited = await consumeNamedRateLimit(
+
+        // Najpierw tylko SPRAWDZAMY (bez zwiększania licznika) - jeśli to IP
+        // ma już za sobą zbyt wiele BŁĘDNYCH prób, odrzucamy od razu, bez
+        // dotykania sekretu, nawet jeśli akurat jest poprawny.
+        const alreadyLimited = await peekNamedRateLimit(
             bucketId, ADMIN_RATE_WINDOW_SECONDS, ADMIN_RATE_IP_MAX);
-        if (limited) {
-            // Ta sama odpowiedź co przy złym sekrecie - nie ujawniamy,
-            // że to akurat rate limit, żeby nie ułatwiać enumeracji.
+        if (alreadyLimited) {
             return res.status(403).json({ status: 'forbidden' });
         }
 
         const header = req.get('authorization') || '';
         const match = /^Bearer\s+([^\s]+)$/i.exec(header);
-        if (!match || !safeEqual(match[1], ADMIN_SECRET)) {
-            // Nie ujawniamy, czy sekret był pusty, błędny, czy brakował.
-            return res.status(403).json({ status: 'forbidden' });
+        if (match && safeEqual(match[1], ADMIN_SECRET)) {
+            // Poprawny sekret - NIE zużywa limitu. Normalne odświeżanie
+            // panelu (list-keys co kilka sekund) nigdy nie wpadnie w ścianę.
+            return next();
         }
-        next();
+
+        // Błędny/brakujący sekret - to jedyny przypadek, który liczy się
+        // do limitu prób logowania.
+        await consumeNamedRateLimit(bucketId, ADMIN_RATE_WINDOW_SECONDS, ADMIN_RATE_IP_MAX);
+        return res.status(403).json({ status: 'forbidden' });
     } catch (error) {
         console.error('Admin auth failure:', error.message);
         return res.status(403).json({ status: 'forbidden' });
@@ -301,6 +308,22 @@ async function consumeRateLimits(ip, keyHash) {
 
     const counts = new Map(result.rows.map((row) => [row.bucket_id, Number(row.hit_count)]));
     return buckets.some((bucket) => (counts.get(bucket.id) || 0) > bucket.max);
+}
+
+async function peekNamedRateLimit(bucketId, windowSeconds, max) {
+    const result = await pool.query(
+        `SELECT hit_count, window_start FROM license_rate_limits WHERE bucket_id = $1`,
+        [bucketId]
+    );
+    if (result.rowCount !== 1) return false;
+
+    const now = Math.floor(Date.now() / 1000);
+    const windowStart = Math.floor(now / windowSeconds) * windowSeconds;
+    const row = result.rows[0];
+    const rowWindowStart = Math.floor(new Date(row.window_start).getTime() / 1000);
+    if (rowWindowStart < windowStart) return false; // stare okno, już nie obowiązuje
+
+    return Number(row.hit_count) > max;
 }
 
 async function consumeNamedRateLimit(bucketId, windowSeconds, max) {
