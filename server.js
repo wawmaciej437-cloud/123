@@ -110,21 +110,35 @@ app.use((req, res, next) => {
 // uderzyć w ten endpoint z poziomu cudzej przeglądarki z sensownym originem.
 //
 // Ustaw ADMIN_PANEL_ORIGIN na dokładny origin, z którego serwujesz/otwierasz
-// admin-panel.html (np. "https://twoja-domena.pl" albo "null" dla pliku
-// otwieranego lokalnie z dysku - przeglądarki wysyłają wtedy Origin: null).
-const ADMIN_PANEL_ORIGIN = process.env.ADMIN_PANEL_ORIGIN || '';
+// admin-panel.html. Można podać kilka, rozdzielonych przecinkiem, np.:
+//   ADMIN_PANEL_ORIGIN=null,https://twoja-domena.pl
+// "null" (dosłownie ten string) to origin, który przeglądarki wysyłają dla
+// stron otwieranych lokalnie z dysku (file://) - to najczęstszy przypadek
+// przy otwieraniu panelu dwuklikiem.
+const ADMIN_PANEL_ORIGINS = (process.env.ADMIN_PANEL_ORIGIN || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+if (ADMIN_PANEL_ORIGINS.length === 0) {
+    console.warn('WARNING: ADMIN_PANEL_ORIGIN is not set - /admin/* will reject ' +
+        'all browser (CORS) requests from admin-panel.html until it is configured.');
+}
 
 app.use((req, res, next) => {
     if (req.path.startsWith('/admin/')) {
         const origin = req.get('origin');
-        if (ADMIN_PANEL_ORIGIN && origin === ADMIN_PANEL_ORIGIN) {
+        if (origin && ADMIN_PANEL_ORIGINS.includes(origin)) {
             res.set({
-                'Access-Control-Allow-Origin': ADMIN_PANEL_ORIGIN,
+                'Access-Control-Allow-Origin': origin,
                 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
                 'Access-Control-Allow-Headers': 'Content-Type, Authorization',
                 'Access-Control-Max-Age': '600',
                 'Vary': 'Origin'
             });
+        } else if (origin) {
+            console.warn(`CORS: rejected admin request from origin "${origin}" ` +
+                `(not in ADMIN_PANEL_ORIGIN allowlist)`);
         }
         if (req.method === 'OPTIONS') {
             return res.status(204).end();
