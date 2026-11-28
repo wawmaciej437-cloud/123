@@ -12,7 +12,8 @@ app.use(express.json({ limit: '16kb', strict: true, type: 'application/json' }))
 // -----------------------------------------------------------------------------
 // Konfiguracja — sekrety wyłącznie w Environment Variables, nigdy w repo.
 // Wymagane: PRIVATE_KEY, ADMIN_SECRET, DATABASE_URL.
-// Opcjonalne: PGSSL_CA, PGSSL_REJECT_UNAUTHORIZED=false (tylko awaryjnie), PORT.
+// Opcjonalne: PGSSL_CA, PGSSL_REJECT_UNAUTHORIZED=false (tylko awaryjnie), PORT,
+//             ADMIN_PANEL_ORIGIN (origin panelu admina, do CORS - patrz niżej).
 // -----------------------------------------------------------------------------
 const PRIVATE_KEY = (process.env.PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
 const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
@@ -20,13 +21,15 @@ const DATABASE_URL = process.env.DATABASE_URL || '';
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 
 const PROTOCOL_VERSION = 2;
-const SESSION_SECONDS = 2 * 60 * 60;
+const SESSION_SECONDS = 15 * 60; // krótka sesja: heartbeat co 300s w kliencie
+                                  // odnawia ją, ale revoke/expire działa szybko
 const MAX_LICENSE_SECONDS = 10 * 365 * 24 * 60 * 60;
 const NONCE_TTL_MINUTES = 15;
 const RATE_WINDOW_SECONDS = 60;
 const RATE_IP_MAX = 20;
 const RATE_KEY_MAX = 8;
-const MAX_RATE_ROWS = 100000;
+const ADMIN_RATE_WINDOW_SECONDS = 15 * 60;
+const ADMIN_RATE_IP_MAX = 5;
 
 if (!PRIVATE_KEY.includes('BEGIN PRIVATE KEY')) {
     console.error('FATAL: PRIVATE_KEY is missing or is not a PKCS#8 private key.');
@@ -93,24 +96,39 @@ app.use((req, res, next) => {
         'Pragma': 'no-cache',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Cross-Origin-Resource-Policy': 'same-origin'
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
     });
     next();
 });
 
-// CORS - potrzebne, zeby panel admina (plik HTML otwierany lokalnie, albo
-// hostowany gdzie indziej) mogl wysylac zapytania do tego serwera z przegladarki.
-// Przegladarka najpierw wysyla OPTIONS (preflight) dla zadan JSON/Authorization -
-// musi dostac odpowiedz z naglowkami CORS zanim wyslemy wlasciwy POST/GET.
+// CORS - potrzebne WYŁĄCZNIE dla panelu admina (przeglądarka wysyła
+// Authorization: Bearer <ADMIN_SECRET> i musi przejść preflight OPTIONS).
+// Klient C++ (/activate, /verify) łączy się przez WinHTTP, nie przez
+// przeglądarkę, więc nie potrzebuje i NIE DOSTAJE nagłówków CORS -
+// dzięki temu żadna strona w internecie nie może nawet spróbować
+// uderzyć w ten endpoint z poziomu cudzej przeglądarki z sensownym originem.
+//
+// Ustaw ADMIN_PANEL_ORIGIN na dokładny origin, z którego serwujesz/otwierasz
+// admin-panel.html (np. "https://twoja-domena.pl" albo "null" dla pliku
+// otwieranego lokalnie z dysku - przeglądarki wysyłają wtedy Origin: null).
+const ADMIN_PANEL_ORIGIN = process.env.ADMIN_PANEL_ORIGIN || '';
+
 app.use((req, res, next) => {
-    res.set({
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        'Access-Control-Max-Age': '600'
-    });
-    if (req.method === 'OPTIONS') {
-        return res.status(204).end();
+    if (req.path.startsWith('/admin/')) {
+        const origin = req.get('origin');
+        if (ADMIN_PANEL_ORIGIN && origin === ADMIN_PANEL_ORIGIN) {
+            res.set({
+                'Access-Control-Allow-Origin': ADMIN_PANEL_ORIGIN,
+                'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+                'Access-Control-Max-Age': '600',
+                'Vary': 'Origin'
+            });
+        }
+        if (req.method === 'OPTIONS') {
+            return res.status(204).end();
+        }
     }
     next();
 });
@@ -129,18 +147,56 @@ function safeEqual(a, b) {
     return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
 }
 
-function requireAdmin(req, res, next) {
-    const header = req.get('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(header);
-    if (!match || !safeEqual(match[1], ADMIN_SECRET)) {
-        // Nie ujawniamy, czy sekret był pusty, błędny, czy brakował.
+async function requireAdmin(req, res, next) {
+    try {
+        const ip = getClientIp(req);
+        const bucketId = rateBucketId('admin_login', ip);
+        const limited = await consumeNamedRateLimit(
+            bucketId, ADMIN_RATE_WINDOW_SECONDS, ADMIN_RATE_IP_MAX);
+        if (limited) {
+            // Ta sama odpowiedź co przy złym sekrecie - nie ujawniamy,
+            // że to akurat rate limit, żeby nie ułatwiać enumeracji.
+            return res.status(403).json({ status: 'forbidden' });
+        }
+
+        const header = req.get('authorization') || '';
+        const match = /^Bearer\s+([^\s]+)$/i.exec(header);
+        if (!match || !safeEqual(match[1], ADMIN_SECRET)) {
+            // Nie ujawniamy, czy sekret był pusty, błędny, czy brakował.
+            return res.status(403).json({ status: 'forbidden' });
+        }
+        next();
+    } catch (error) {
+        console.error('Admin auth failure:', error.message);
         return res.status(403).json({ status: 'forbidden' });
     }
-    next();
 }
 
 function sha256Hex(value) {
     return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+const KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 znaki, bez mylących I/O/0/1
+
+function secureRandomLicenseKey(prefix) {
+    const cleanPrefix = String(prefix || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    const groups = cleanPrefix ? [cleanPrefix] : [];
+    const groupCount = cleanPrefix ? 5 : 6; // min. 5 grup x 5 znaków = 25 znaków, >125 bitów entropii
+    for (let g = 0; g < groupCount; g++) {
+        let group = '';
+        for (let i = 0; i < 5; i++) {
+            group += KEY_ALPHABET[crypto.randomInt(KEY_ALPHABET.length)];
+        }
+        groups.push(group);
+    }
+    return groups.join('-');
+}
+
+// Minimalna długość dla kluczy wpisywanych RĘCZNIE przez admina (żeby nie dało
+// się wpisać czegoś w stylu "TEST-1234"). Klucze wygenerowane automatycznie
+// przez /admin/generate-key zawsze są dłuższe, więc to ich nie dotyczy.
+function validManualLicenseKey(key) {
+    return validLicenseKey(key) && key.length >= 20;
 }
 
 function validLicenseKey(key) {
@@ -233,6 +289,30 @@ async function consumeRateLimits(ip, keyHash) {
     return buckets.some((bucket) => (counts.get(bucket.id) || 0) > bucket.max);
 }
 
+async function consumeNamedRateLimit(bucketId, windowSeconds, max) {
+    const now = Math.floor(Date.now() / 1000);
+    const windowStart = Math.floor(now / windowSeconds) * windowSeconds;
+    const result = await pool.query(
+        `INSERT INTO license_rate_limits (bucket_id, window_start, hit_count)
+         VALUES ($1, to_timestamp($2), 1)
+         ON CONFLICT (bucket_id) DO UPDATE
+         SET window_start = CASE
+                 WHEN license_rate_limits.window_start < to_timestamp($2)
+                 THEN to_timestamp($2)
+                 ELSE license_rate_limits.window_start
+             END,
+             hit_count = CASE
+                 WHEN license_rate_limits.window_start < to_timestamp($2)
+                 THEN 1
+                 ELSE license_rate_limits.hit_count + 1
+             END
+         RETURNING hit_count`,
+        [bucketId, windowStart]
+    );
+    const count = result.rows[0] ? Number(result.rows[0].hit_count) : 1;
+    return count > max;
+}
+
 async function rememberNonce(nonce) {
     const result = await pool.query(
         `INSERT INTO license_nonces (nonce) VALUES ($1)
@@ -294,7 +374,7 @@ async function activate(req, res) {
 
         const result = await withTransaction(async (client) => {
             const selected = await client.query(
-                `SELECT license_key, hwid, bound_at, duration_seconds
+                `SELECT license_key, hwid, bound_at, duration_seconds, revoked
                  FROM license_keys
                  WHERE license_key = $1
                  FOR UPDATE`,
@@ -304,6 +384,7 @@ async function activate(req, res) {
             if (selected.rowCount !== 1) return { status: 'invalid' };
             let row = selected.rows[0];
 
+            if (row.revoked) return { status: 'revoked' };
             if (row.hwid && row.hwid !== body.hwid) return { status: 'invalid' };
 
             if (!row.hwid) {
@@ -359,19 +440,62 @@ app.post(['/activate', '/verify'], activate);
 // -----------------------------------------------------------------------------
 // Administracja — token Bearer, brak sekretu w URL i w body.
 // -----------------------------------------------------------------------------
-app.post('/admin/add-key', requireAdmin, async (req, res) => {
-    const { key, durationSeconds } = req.body || {};
-    if (!validLicenseKey(key)) {
-        return res.status(400).json({ status: 'error', message: 'Bad key format' });
+function parseDuration(durationSeconds) {
+    if (durationSeconds === null || durationSeconds === undefined) return { ok: true, value: null };
+    const value = Number(durationSeconds);
+    if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_LICENSE_SECONDS) {
+        return { ok: false };
+    }
+    return { ok: true, value };
+}
+
+// Klucze losowane PRZEZ SERWER (crypto.randomInt) - zalecane. Admin nie wymyśla
+// kluczy, więc nie da się ich zgadnąć ani powtórzyć między klientami.
+app.post('/admin/generate-key', requireAdmin, async (req, res) => {
+    const { prefix, durationSeconds } = req.body || {};
+    const parsedDuration = parseDuration(durationSeconds);
+    if (!parsedDuration.ok) {
+        return res.status(400).json({ status: 'error', message: 'Bad durationSeconds' });
+    }
+    if (prefix !== undefined && typeof prefix !== 'string') {
+        return res.status(400).json({ status: 'error', message: 'Bad prefix' });
     }
 
-    let duration = null;
-    if (durationSeconds !== null && durationSeconds !== undefined) {
-        const value = Number(durationSeconds);
-        if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_LICENSE_SECONDS) {
-            return res.status(400).json({ status: 'error', message: 'Bad durationSeconds' });
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const key = secureRandomLicenseKey(prefix);
+        if (!validLicenseKey(key)) continue; // nie powinno się zdarzyć, ale sprawdzamy
+        try {
+            const inserted = await pool.query(
+                `INSERT INTO license_keys (license_key, duration_seconds)
+                 VALUES ($1, $2)
+                 ON CONFLICT (license_key) DO NOTHING
+                 RETURNING id`,
+                [key, parsedDuration.value]
+            );
+            if (inserted.rowCount === 1) {
+                return res.json({ status: 'ok', key, created: true });
+            }
+            // Kolizja (astronomicznie mało prawdopodobna) - spróbuj ponownie.
+        } catch (error) {
+            console.error('Generate key failure:', error.message);
+            return res.status(500).json({ status: 'error' });
         }
-        duration = value;
+    }
+    return res.status(500).json({ status: 'error', message: 'Could not generate a unique key' });
+});
+
+// Ręczne dodawanie konkretnego klucza - zostawione dla zgodności, ale wymaga
+// min. 20 znaków, żeby ktoś nie wpisał czegoś łatwego do odgadnięcia.
+// Dla nowych kluczy zalecane jest /admin/generate-key.
+app.post('/admin/add-key', requireAdmin, async (req, res) => {
+    const { key, durationSeconds } = req.body || {};
+    if (!validManualLicenseKey(key)) {
+        return res.status(400).json({ status: 'error', message: 'Key must be at least 20 characters' });
+    }
+
+    const parsedDuration = parseDuration(durationSeconds);
+    if (!parsedDuration.ok) {
+        return res.status(400).json({ status: 'error', message: 'Bad durationSeconds' });
     }
 
     try {
@@ -380,7 +504,7 @@ app.post('/admin/add-key', requireAdmin, async (req, res) => {
              VALUES ($1, $2)
              ON CONFLICT (license_key) DO NOTHING
              RETURNING id`,
-            [key, duration]
+            [key, parsedDuration.value]
         );
         return res.json({ status: 'ok', created: inserted.rowCount === 1 });
     } catch (error) {
@@ -389,6 +513,45 @@ app.post('/admin/add-key', requireAdmin, async (req, res) => {
     }
 });
 
+// Revoke: klucz zostaje w bazie (historia, statystyki), ale przestaje działać
+// natychmiast przy następnym heartbeacie (sesja wygasa w maks. SESSION_SECONDS).
+// Preferowane nad twardym usuwaniem.
+app.post('/admin/revoke-key', requireAdmin, async (req, res) => {
+    const { key } = req.body || {};
+    if (!validLicenseKey(key)) {
+        return res.status(400).json({ status: 'error', message: 'Bad key' });
+    }
+    try {
+        const updated = await pool.query(
+            'UPDATE license_keys SET revoked = true WHERE license_key = $1',
+            [key]
+        );
+        return res.json({ status: 'ok', revoked: updated.rowCount > 0 });
+    } catch (error) {
+        console.error('Revoke key failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    }
+});
+
+app.post('/admin/unrevoke-key', requireAdmin, async (req, res) => {
+    const { key } = req.body || {};
+    if (!validLicenseKey(key)) {
+        return res.status(400).json({ status: 'error', message: 'Bad key' });
+    }
+    try {
+        const updated = await pool.query(
+            'UPDATE license_keys SET revoked = false WHERE license_key = $1',
+            [key]
+        );
+        return res.json({ status: 'ok', unrevoked: updated.rowCount > 0 });
+    } catch (error) {
+        console.error('Unrevoke key failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    }
+});
+
+// Twarde usunięcie - zostawione, ale revoke-key jest zalecane, bo zachowuje
+// historię i nie pozwala przypadkiem ponownie wydać tego samego klucza.
 app.post('/admin/delete-key', requireAdmin, async (req, res) => {
     const { key } = req.body || {};
     if (!validLicenseKey(key)) {
@@ -406,7 +569,7 @@ app.post('/admin/delete-key', requireAdmin, async (req, res) => {
 app.get('/admin/list-keys', requireAdmin, async (_req, res) => {
     try {
         const result = await pool.query(
-            `SELECT id, license_key, hwid, created_at, bound_at, duration_seconds
+            `SELECT id, license_key, hwid, created_at, bound_at, duration_seconds, revoked
              FROM license_keys
              ORDER BY created_at DESC
              LIMIT 1000`
@@ -418,7 +581,8 @@ app.get('/admin/list-keys', requireAdmin, async (_req, res) => {
             hwid: row.hwid,
             created_at: row.created_at,
             bound_at: row.bound_at,
-            duration_seconds: row.duration_seconds
+            duration_seconds: row.duration_seconds,
+            revoked: row.revoked
         }));
 
         res.set('Cache-Control', 'no-store');
@@ -458,6 +622,7 @@ async function initDb() {
         )
     `);
     await pool.query(`ALTER TABLE license_keys ADD COLUMN IF NOT EXISTS duration_seconds BIGINT`);
+    await pool.query(`ALTER TABLE license_keys ADD COLUMN IF NOT EXISTS revoked BOOLEAN NOT NULL DEFAULT false`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_license_keys_created_at ON license_keys (created_at DESC)`);
 
     await pool.query(`
@@ -489,6 +654,10 @@ async function shutdown(signal) {
     await pool.end().catch(() => { });
     process.exit(0);
 }
+
+process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled rejection:', reason && reason.message ? reason.message : reason);
+});
 
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 process.once('SIGINT', () => shutdown('SIGINT'));
