@@ -98,6 +98,23 @@ app.use((req, res, next) => {
     next();
 });
 
+// CORS - potrzebne, zeby panel admina (plik HTML otwierany lokalnie, albo
+// hostowany gdzie indziej) mogl wysylac zapytania do tego serwera z przegladarki.
+// Przegladarka najpierw wysyla OPTIONS (preflight) dla zadan JSON/Authorization -
+// musi dostac odpowiedz z naglowkami CORS zanim wyslemy wlasciwy POST/GET.
+app.use((req, res, next) => {
+    res.set({
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Max-Age': '600'
+    });
+    if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+    }
+    next();
+});
+
 app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'POST') {
         return res.status(405).set('Allow', 'GET, POST').json({ status: 'method_not_allowed' });
@@ -247,7 +264,7 @@ async function withTransaction(callback) {
         await client.query('COMMIT');
         return value;
     } catch (error) {
-        await client.query('ROLLBACK').catch(() => {});
+        await client.query('ROLLBACK').catch(() => { });
         throw error;
     } finally {
         client.release();
@@ -464,7 +481,7 @@ async function shutdown(signal) {
     if (server) {
         await new Promise((resolve) => server.close(resolve));
     }
-    await pool.end().catch(() => {});
+    await pool.end().catch(() => { });
     process.exit(0);
 }
 
