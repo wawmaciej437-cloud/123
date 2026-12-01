@@ -2,9 +2,12 @@
 
 const express = require('express');
 const crypto = require('crypto');
+const path = require('path');
+const { promisify } = require('util');
 const { Pool } = require('pg');
 
 const app = express();
+const scryptAsync = promisify(crypto.scrypt);
 app.disable('x-powered-by');
 app.set('trust proxy', 1); // Render: jeden zaufany reverse proxy przed aplikacją.
 app.use(express.json({ limit: '16kb', strict: true, type: 'application/json' }));
@@ -19,6 +22,9 @@ const PRIVATE_KEY = (process.env.PRIVATE_KEY || '').replace(/\\n/g, '\n').trim()
 const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
 const DATABASE_URL = process.env.DATABASE_URL || '';
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
+const ACCOUNT_PORTAL_ORIGINS = (process.env.ACCOUNT_PORTAL_ORIGIN || '')
+    .split(',').map((value) => value.trim()).filter(Boolean);
+const PORTAL_FILE = path.join(__dirname, 'public', 'account.html');
 
 const PROTOCOL_VERSION = 2;
 const SESSION_SECONDS = 15 * 60; // krótka sesja: heartbeat co 300s w kliencie
@@ -126,6 +132,19 @@ if (ADMIN_PANEL_ORIGINS.length === 0) {
 }
 
 app.use((req, res, next) => {
+    if (req.path.startsWith('/account/')) {
+        const origin = req.get('origin');
+        if (origin && ACCOUNT_PORTAL_ORIGINS.includes(origin)) {
+            res.set({
+                'Access-Control-Allow-Origin': origin,
+                'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+                'Access-Control-Max-Age': '600',
+                'Vary': 'Origin'
+            });
+        }
+        if (req.method === 'OPTIONS') return res.status(204).end();
+    }
     if (req.path.startsWith('/admin/')) {
         const origin = req.get('origin');
         if (origin && ADMIN_PANEL_ORIGINS.includes(origin)) {
@@ -233,6 +252,307 @@ function validHwid(hwid) {
 function validNonce(nonce) {
     return typeof nonce === 'string' && /^[a-f0-9]{64}$/.test(nonce);
 }
+
+function validUsername(value) {
+    return typeof value === 'string' && value.length >= 3 && value.length <= 32 &&
+        /^[A-Za-z0-9._-]+$/.test(value);
+}
+
+function validPassword(value) {
+    return typeof value === 'string' && value.length >= 10 && value.length <= 128 &&
+        !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function authBearer(req) {
+    const match = /^Bearer\s+([A-Za-z0-9_-]{40,100})$/i.exec(req.get('authorization') || '');
+    return match ? match[1] : null;
+}
+
+async function hashPassword(password, salt = crypto.randomBytes(16)) {
+    const derived = await scryptAsync(password, salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+    return { salt, hash: Buffer.from(derived) };
+}
+
+function passwordMatches(supplied, stored) {
+    return Buffer.isBuffer(supplied) && Buffer.isBuffer(stored) &&
+        supplied.length === stored.length && crypto.timingSafeEqual(supplied, stored);
+}
+
+function secretToken() { return crypto.randomBytes(32).toString('base64url'); }
+
+async function createAccountSession(accountId, kind, hwid = null) {
+    const token = secretToken();
+    const expiresAt = new Date(Date.now() + (kind === 'app' ? SESSION_SECONDS : 12 * 60 * 60) * 1000);
+    await pool.query(
+        `INSERT INTO account_sessions (token_hash, account_id, session_type, hwid, expires_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [sha256Hex(token), accountId, kind, hwid, expiresAt]
+    );
+    return { token, expiresAt };
+}
+
+async function findAccountSession(req, kind) {
+    const token = authBearer(req);
+    if (!token) return null;
+    const result = await pool.query(
+        `SELECT s.token_hash, s.account_id, s.session_type, s.hwid, a.username, a.password_salt,
+                a.password_hash, l.license_key, l.hwid AS license_hwid, l.bound_at,
+                l.duration_seconds, l.revoked
+         FROM account_sessions s
+         JOIN license_accounts a ON a.id = s.account_id
+         JOIN license_keys l ON l.license_key = a.license_key
+         WHERE s.token_hash = $1 AND s.session_type = $2 AND s.expires_at > now()`,
+        [sha256Hex(token), kind]
+    );
+    return result.rowCount === 1 ? { ...result.rows[0], bearer: token } : null;
+}
+
+function accountAuthReply(res, status, extra = {}) {
+    return res.status(status).set('Cache-Control', 'no-store').json({ status: 'ok', ...extra });
+}
+
+async function consumeAccountAuthLimits(req, identity) {
+    const ipBlocked = await consumeNamedRateLimit(
+        rateBucketId('account_auth_ip', getClientIp(req)), 15 * 60, 12);
+    const identityBlocked = await consumeNamedRateLimit(
+        rateBucketId('account_auth_user', String(identity).toLowerCase()), 15 * 60, 8);
+    return ipBlocked || identityBlocked;
+}
+
+function signedAccountReply(res, status, nonce, hwid, keyHash, exp = 0, keyExp = null, extra = {}) {
+    const signed = signPayload({
+        v: PROTOCOL_VERSION, status, nonce, hwid, key_hash: keyHash,
+        iat: Math.floor(Date.now() / 1000), exp, key_exp: keyExp
+    });
+    return res.status(200).set('Cache-Control', 'no-store').json({ ...signed, ...extra });
+}
+
+function getLicenseExpiry(row) {
+    if (row.duration_seconds === null || row.duration_seconds === undefined) return null;
+    const duration = Number(row.duration_seconds);
+    const boundAt = row.bound_at ? Math.floor(new Date(row.bound_at).getTime() / 1000) : 0;
+    if (!Number.isSafeInteger(duration) || duration <= 0 || duration > MAX_LICENSE_SECONDS || !boundAt)
+        return 0;
+    return boundAt + duration;
+}
+
+async function accountRegister(req, res) {
+    const body = req.body;
+    if (!body || Object.keys(body).some((key) => !['username', 'password', 'password_confirm', 'license_key'].includes(key)) ||
+        !validUsername(body.username) || !validPassword(body.password) || body.password !== body.password_confirm ||
+        !validLicenseKey(body.license_key)) return res.status(400).json({ status: 'invalid_input' });
+    if (await consumeAccountAuthLimits(req, body.username)) return res.status(429).json({ status: 'rate_limited' });
+
+    let derived;
+    try {
+        derived = await hashPassword(body.password);
+        const account = await withTransaction(async (client) => {
+            const license = await client.query(
+                `SELECT license_key, hwid, bound_at, duration_seconds, revoked
+                 FROM license_keys WHERE license_key = $1 FOR UPDATE`, [body.license_key.trim()]);
+            if (license.rowCount !== 1 || license.rows[0].revoked || license.rows[0].hwid)
+                return { failure: 'license_unavailable' };
+            const row = license.rows[0];
+            const keyExp = getLicenseExpiry(row);
+            if (keyExp === 0 || keyExp !== null && keyExp <= Math.floor(Date.now() / 1000))
+                return { failure: 'license_unavailable' };
+            const inserted = await client.query(
+                `INSERT INTO license_accounts (username, license_key, password_salt, password_hash)
+                 VALUES ($1, $2, $3, $4) RETURNING id, username`,
+                [body.username, row.license_key, derived.salt, derived.hash]);
+            return inserted.rows[0];
+        });
+        if (account.failure) return res.status(409).json({ status: account.failure });
+        const session = await createAccountSession(account.id, 'web');
+        return accountAuthReply(res, 201, { session_token: session.token, username: account.username });
+    } catch (error) {
+        if (error.code === '23505') return res.status(409).json({ status: 'account_or_license_exists' });
+        console.error('Account registration failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    } finally {
+        if (derived) { derived.hash.fill(0); derived.salt.fill(0); }
+    }
+}
+
+async function accountLogin(req, res) {
+    const body = req.body;
+    if (!body || Object.keys(body).some((key) => !['username', 'password'].includes(key)) ||
+        !validUsername(body.username) || !validPassword(body.password))
+        return res.status(400).json({ status: 'invalid_input' });
+    if (await consumeAccountAuthLimits(req, body.username)) return res.status(429).json({ status: 'rate_limited' });
+    try {
+        const result = await pool.query(
+            `SELECT id, username, password_salt, password_hash FROM license_accounts WHERE username_ci = $1`,
+            [body.username.toLowerCase()]);
+        if (result.rowCount !== 1) {
+            const fake = await hashPassword(body.password);
+            fake.hash.fill(0); fake.salt.fill(0);
+            return res.status(401).json({ status: 'invalid_credentials' });
+        }
+        const account = result.rows[0];
+        const derived = await hashPassword(body.password, account.password_salt);
+        const accepted = passwordMatches(derived.hash, account.password_hash);
+        derived.hash.fill(0);
+        if (!accepted) return res.status(401).json({ status: 'invalid_credentials' });
+        const session = await createAccountSession(account.id, 'web');
+        return accountAuthReply(res, 200, { session_token: session.token, username: account.username });
+    } catch (error) {
+        console.error('Account login failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    }
+}
+
+async function accountMe(req, res) {
+    try {
+        const session = await findAccountSession(req, 'web');
+        if (!session) return res.status(401).json({ status: 'unauthorized' });
+        const keyExp = getLicenseExpiry(session);
+        const expired = keyExp !== null && (keyExp === 0 || keyExp <= Math.floor(Date.now() / 1000));
+        return accountAuthReply(res, 200, { username: session.username,
+            license: { status: session.revoked ? 'revoked' : expired ? 'expired' : 'active',
+                masked: session.license_key.slice(0, 4) + '••••' + session.license_key.slice(-4),
+                bound: Boolean(session.license_hwid), expires_at: keyExp ? new Date(keyExp * 1000).toISOString() : null } });
+    } catch (error) {
+        console.error('Account profile failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    }
+}
+
+async function accountChangePassword(req, res) {
+    const body = req.body;
+    if (!body || Object.keys(body).some((key) => !['current_password', 'new_password', 'new_password_confirm'].includes(key)) ||
+        !validPassword(body.current_password) || !validPassword(body.new_password) ||
+        body.new_password !== body.new_password_confirm) return res.status(400).json({ status: 'invalid_input' });
+    let nextPassword;
+    try {
+        const session = await findAccountSession(req, 'web');
+        if (!session) return res.status(401).json({ status: 'unauthorized' });
+        const current = await hashPassword(body.current_password, session.password_salt);
+        const accepted = passwordMatches(current.hash, session.password_hash);
+        current.hash.fill(0);
+        if (!accepted) return res.status(401).json({ status: 'invalid_credentials' });
+        nextPassword = await hashPassword(body.new_password);
+        await withTransaction(async (client) => {
+            await client.query(`UPDATE license_accounts SET password_salt = $1, password_hash = $2 WHERE id = $3`,
+                [nextPassword.salt, nextPassword.hash, session.account_id]);
+            await client.query(`DELETE FROM account_sessions WHERE account_id = $1`, [session.account_id]);
+        });
+        return res.status(200).json({ status: 'password_changed' });
+    } catch (error) {
+        console.error('Password change failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    } finally {
+        if (nextPassword) { nextPassword.hash.fill(0); nextPassword.salt.fill(0); }
+    }
+}
+
+async function accountLogout(req, res) {
+    const token = authBearer(req);
+    if (token) await pool.query(`DELETE FROM account_sessions WHERE token_hash = $1`, [sha256Hex(token)]).catch(() => { });
+    return res.status(200).json({ status: 'ok' });
+}
+
+async function accountAppLogin(req, res) {
+    const body = req.body;
+    if (!body || Object.keys(body).some((key) => !['username', 'password', 'hwid', 'nonce'].includes(key)) ||
+        !validUsername(body.username) || !validPassword(body.password) || !validHwid(body.hwid) || !validNonce(body.nonce))
+        return res.status(400).json({ status: 'invalid_input' });
+    if (await consumeAccountAuthLimits(req, body.username)) return res.status(429).json({ status: 'rate_limited' });
+    try {
+        const found = await pool.query(
+            `SELECT id, username, license_key, password_salt, password_hash FROM license_accounts WHERE username_ci = $1`,
+            [body.username.toLowerCase()]);
+        if (found.rowCount !== 1) {
+            const fake = await hashPassword(body.password); fake.hash.fill(0); fake.salt.fill(0);
+            return res.status(401).json({ status: 'invalid_credentials' });
+        }
+        const account = found.rows[0];
+        const check = await hashPassword(body.password, account.password_salt);
+        const passwordOk = passwordMatches(check.hash, account.password_hash); check.hash.fill(0);
+        if (!passwordOk) return res.status(401).json({ status: 'invalid_credentials' });
+        const freshNonce = await rememberNonce(body.nonce);
+        if (!freshNonce) return res.status(400).json({ status: 'replayed' });
+
+        const result = await withTransaction(async (client) => {
+            const selected = await client.query(
+                `SELECT l.license_key, l.hwid, l.bound_at, l.duration_seconds, l.revoked
+                 FROM license_accounts a JOIN license_keys l ON l.license_key = a.license_key
+                 WHERE a.id = $1 FOR UPDATE OF l`, [account.id]);
+            if (selected.rowCount !== 1) return { status: 'invalid' };
+            let row = selected.rows[0];
+            if (row.revoked) return { status: 'revoked' };
+            if (row.hwid && row.hwid !== body.hwid) return { status: 'invalid' };
+            if (!row.hwid) {
+                const bound = await client.query(
+                    `UPDATE license_keys SET hwid = $1, bound_at = COALESCE(bound_at, now())
+                     WHERE license_key = $2 AND hwid IS NULL
+                     RETURNING license_key, hwid, bound_at, duration_seconds, revoked`, [body.hwid, row.license_key]);
+                if (bound.rowCount !== 1) return { status: 'invalid' };
+                row = bound.rows[0];
+            }
+            const keyExp = getLicenseExpiry(row);
+            const now = Math.floor(Date.now() / 1000);
+            if (keyExp === 0 || keyExp !== null && now >= keyExp)
+                return { status: 'expired', keyExp: keyExp || null };
+            return { status: 'valid', exp: keyExp === null ? now + SESSION_SECONDS : Math.min(now + SESSION_SECONDS, keyExp), keyExp };
+        });
+        if (result.status !== 'valid')
+            return signedAccountReply(res, result.status, body.nonce, body.hwid,
+                sha256Hex(account.license_key), result.exp || 0, result.keyExp ?? null);
+        const session = await createAccountSession(account.id, 'app', body.hwid);
+        return signedAccountReply(res, 'valid', body.nonce, body.hwid, sha256Hex(account.license_key),
+            result.exp, result.keyExp, { session_token: session.token });
+    } catch (error) {
+        console.error('Account app login failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    }
+}
+
+async function accountAppHeartbeat(req, res) {
+    const body = req.body;
+    if (!body || Object.keys(body).some((key) => !['hwid', 'nonce'].includes(key)) ||
+        !validHwid(body.hwid) || !validNonce(body.nonce)) return res.status(400).json({ status: 'invalid_input' });
+    const session = await findAccountSession(req, 'app');
+    if (!session || session.hwid !== body.hwid || session.license_hwid !== body.hwid)
+        return res.status(401).json({ status: 'unauthorized' });
+    if (!await rememberNonce(body.nonce)) return res.status(400).json({ status: 'replayed' });
+    try {
+        if (session.revoked) return signedAccountReply(res, 'revoked', body.nonce, body.hwid, sha256Hex(session.license_key));
+        const keyExp = getLicenseExpiry(session);
+        const now = Math.floor(Date.now() / 1000);
+        if (keyExp === 0 || keyExp !== null && now >= keyExp)
+            return signedAccountReply(res, 'expired', body.nonce, body.hwid, sha256Hex(session.license_key), 0, keyExp || null);
+        const exp = keyExp === null ? now + SESSION_SECONDS : Math.min(now + SESSION_SECONDS, keyExp);
+        await pool.query(`UPDATE account_sessions SET expires_at = to_timestamp($1) WHERE token_hash = $2`,
+            [exp, sha256Hex(session.bearer)]);
+        return signedAccountReply(res, 'valid', body.nonce, body.hwid, sha256Hex(session.license_key), exp, keyExp);
+    } catch (error) {
+        console.error('Account app heartbeat failure:', error.message);
+        return res.status(500).json({ status: 'error' });
+    }
+}
+
+app.post('/account/register', accountRegister);
+app.post('/account/login', accountLogin);
+app.get('/account/me', accountMe);
+app.post('/account/change-password', accountChangePassword);
+app.post('/account/logout', accountLogout);
+app.post('/account/app-login', accountAppLogin);
+app.post('/account/app-heartbeat', accountAppHeartbeat);
+app.get('/account', (_req, res) => {
+    try {
+        const page = require('fs').readFileSync(PORTAL_FILE, 'utf8');
+        const style = /<style>([\s\S]*?)<\/style>/.exec(page)?.[1];
+        const script = /<script>([\s\S]*?)<\/script>/.exec(page)?.[1];
+        if (style === undefined || script === undefined) throw new Error('Inline assets missing');
+        const hash = (value) => "'sha256-" + crypto.createHash('sha256').update(value, 'utf8').digest('base64') + "'";
+        res.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://license-server-zzfr.onrender.com http://localhost:3000; style-src " + hash(style) + "; script-src " + hash(script));
+        return res.type('html').send(page);
+    } catch (error) {
+        console.error('Account portal read failure:', error.message);
+        return res.status(503).type('text/plain').send('Account portal unavailable');
+    }
+});
 
 function validActivationBody(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
@@ -411,7 +731,8 @@ async function activate(req, res) {
 
         const result = await withTransaction(async (client) => {
             const selected = await client.query(
-                `SELECT license_key, hwid, bound_at, duration_seconds, revoked
+                `SELECT license_key, hwid, bound_at, duration_seconds, revoked,
+                        EXISTS (SELECT 1 FROM license_accounts a WHERE a.license_key = license_keys.license_key) AS account_linked
                  FROM license_keys
                  WHERE license_key = $1
                  FOR UPDATE`,
@@ -420,6 +741,9 @@ async function activate(req, res) {
 
             if (selected.rowCount !== 1) return { status: 'invalid' };
             let row = selected.rows[0];
+
+            // Once linked to an account, a key can only authorize through account sign-in.
+            if (row.account_linked) return { status: 'account_required' };
 
             if (row.revoked) return { status: 'revoked' };
             if (row.hwid && row.hwid !== body.hwid) return { status: 'invalid' };
@@ -663,6 +987,32 @@ async function initDb() {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_license_keys_created_at ON license_keys (created_at DESC)`);
 
     await pool.query(`
+        CREATE TABLE IF NOT EXISTS license_accounts (
+            id BIGSERIAL PRIMARY KEY,
+            username TEXT NOT NULL,
+            username_ci TEXT GENERATED ALWAYS AS (lower(username)) STORED UNIQUE,
+            license_key TEXT NOT NULL UNIQUE REFERENCES license_keys(license_key) ON DELETE CASCADE,
+            password_salt BYTEA NOT NULL CHECK (octet_length(password_salt) = 16),
+            password_hash BYTEA NOT NULL CHECK (octet_length(password_hash) = 32),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    `);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_license_accounts_license ON license_accounts (license_key)`);
+
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS account_sessions (
+            token_hash TEXT PRIMARY KEY CHECK (token_hash ~ '^[a-f0-9]{64}$'),
+            account_id BIGINT NOT NULL REFERENCES license_accounts(id) ON DELETE CASCADE,
+            session_type TEXT NOT NULL CHECK (session_type IN ('web', 'app')),
+            hwid TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            expires_at TIMESTAMPTZ NOT NULL,
+            CHECK ((session_type = 'web' AND hwid IS NULL) OR (session_type = 'app' AND hwid IS NOT NULL))
+        )
+    `);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_account_sessions_expiry ON account_sessions (expires_at)`);
+
+    await pool.query(`
         CREATE TABLE IF NOT EXISTS license_nonces (
             nonce TEXT PRIMARY KEY,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -678,6 +1028,7 @@ async function initDb() {
         )
     `);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_license_rate_limits_window ON license_rate_limits (window_start)`);
+    await pool.query(`DELETE FROM account_sessions WHERE expires_at <= now()`);
 
     console.log('Database schema ready.');
 }
