@@ -969,8 +969,6 @@ app.use((error, _req, res, _next) => {
     return res.status(500).json({ status: 'error' });
 });
 
-const path = require('path');
-
 app.get('/accounts', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'account.html'));
 });
