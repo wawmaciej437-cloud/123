@@ -350,12 +350,15 @@ async function accountRegister(req, res) {
             const license = await client.query(
                 `SELECT license_key, hwid, bound_at, duration_seconds, revoked
                  FROM license_keys WHERE license_key = $1 FOR UPDATE`, [body.license_key.trim()]);
-            if (license.rowCount !== 1 || license.rows[0].revoked || license.rows[0].hwid)
+            if (license.rowCount !== 1 || license.rows[0].revoked)
                 return { failure: 'license_unavailable' };
             const row = license.rows[0];
-            const keyExp = getLicenseExpiry(row);
-            if (keyExp === 0 || keyExp !== null && keyExp <= Math.floor(Date.now() / 1000))
-                return { failure: 'license_unavailable' };
+            // A duration starts on first device binding; an unbound key has no bound_at yet.
+            if (row.bound_at) {
+                const keyExp = getLicenseExpiry(row);
+                if (keyExp === 0 || keyExp !== null && keyExp <= Math.floor(Date.now() / 1000))
+                    return { failure: 'license_unavailable' };
+            }
             const inserted = await client.query(
                 `INSERT INTO license_accounts (username, license_key, password_salt, password_hash)
                  VALUES ($1, $2, $3, $4) RETURNING id, username`,
