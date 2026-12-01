@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; img-src data:; font-src 'self'; connect-src 'self' https://license-server-zzfr.onrender.com http://localhost:3000; style-src 'sha256-Xzdp9E/Z9rt3u/rlUnwcRMqXDCuOfNCti9zRodIq2yk='; script-src 'sha256-2tuOHhdjXwW8xXhLWJgEL+ijCgXu4Gwme1mHVENy05A='">
+  <title>Forfeit — konto i licencja</title>
+  <style>
+    :root{color-scheme:dark;--bg:#09090b;--panel:#111114;--panel2:#17171b;--line:#29292f;--muted:#98989f;--text:#f4f4f5;--accent:#f46769;--good:#75d6a0;--bad:#ff777b;--radius:18px;font-family:Inter,"Segoe UI",system-ui,sans-serif}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 18% 0%,#281719 0,transparent 36%),radial-gradient(ellipse at 90% 100%,#1c1314 0,transparent 35%),var(--bg);color:var(--text);display:grid;place-items:center;padding:24px}
+    button,input{font:inherit}button{cursor:pointer}.shell{width:min(980px,100%);min-height:590px;display:grid;grid-template-columns:0.9fr 1.1fr;border:1px solid #ffffff15;border-radius:26px;overflow:hidden;background:#0e0e11eF;box-shadow:0 28px 100px #0009;backdrop-filter:blur(18px)}
+    .brand{position:relative;padding:42px 38px;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;background:linear-gradient(145deg,#191113,#101013 60%,#171013);border-right:1px solid #ffffff12}.brand:before{content:"";position:absolute;width:380px;height:380px;border-radius:50%;background:#f4676918;filter:blur(50px);left:-190px;top:15%}.brand>*{position:relative}.mark{display:flex;align-items:center;gap:12px;font-weight:750;letter-spacing:.14em;font-size:13px}.mark-icon{width:36px;height:36px;border:1px solid #f467695b;border-radius:11px;display:grid;place-items:center;color:var(--accent);font-size:18px;box-shadow:0 0 30px #f4676921}.brand-copy{max-width:330px}.eyebrow{color:var(--accent);font-size:11px;letter-spacing:.2em;text-transform:uppercase;font-weight:700}.brand h1{font-size:38px;line-height:1.12;letter-spacing:-.04em;margin:15px 0}.brand p{color:#aaa9b0;line-height:1.7;font-size:14px}.brand-foot{color:#66666e;font-size:11px;letter-spacing:.08em}
+    .content{padding:42px clamp(25px,6vw,64px);display:flex;flex-direction:column;justify-content:center}.topline{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}.topline span{font-size:12px;color:var(--muted)}.mode-switch{padding:4px;border:1px solid var(--line);border-radius:11px;background:#0a0a0c;display:flex;gap:3px}.mode-switch button{border:0;background:transparent;color:var(--muted);padding:8px 11px;border-radius:8px;font-size:12px}.mode-switch button[aria-pressed=true]{color:white;background:#29292e}
+    h2{font-size:27px;letter-spacing:-.03em;margin:0 0 8px}.lede{margin:0 0 26px;color:var(--muted);font-size:13px;line-height:1.6}.form{display:grid;gap:15px}.field{display:grid;gap:8px}.field label{font-size:12px;color:#c5c4ca;font-weight:600}.field input{width:100%;height:46px;border:1px solid #303036;border-radius:11px;background:#0a0a0c;color:var(--text);padding:0 13px;outline:none;transition:border-color .16s,box-shadow .16s}.field input::placeholder{color:#606067}.field input:focus{border-color:#f46769a6;box-shadow:0 0 0 3px #f4676917}.hint{font-size:11px;color:#777780;line-height:1.45}.primary{height:47px;border:0;border-radius:11px;color:#fff;font-weight:700;background:linear-gradient(105deg,#e85d61,#f17470);box-shadow:0 7px 22px #f4676926;transition:transform .15s,filter .15s}.primary:hover{filter:brightness(1.08);transform:translateY(-1px)}.primary:disabled{opacity:.55;cursor:wait;transform:none}.status{min-height:20px;margin:2px 0 0;font-size:12px;line-height:1.5;color:var(--bad)}.status.ok{color:var(--good)}.divider{border:0;border-top:1px solid var(--line);margin:22px 0}.hidden{display:none!important}.dash-head{display:flex;justify-content:space-between;gap:18px;align-items:flex-start}.badge{display:inline-flex;align-items:center;gap:7px;border:1px solid #75d6a044;border-radius:999px;padding:7px 10px;color:var(--good);font-size:11px}.dot{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor}.card{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:17px;margin:18px 0}.card-label{font-size:10px;color:#85858d;letter-spacing:.14em;text-transform:uppercase}.card-value{margin-top:9px;font-weight:650;font-size:15px;word-break:break-word}.meta{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}.meta div{font-size:11px;color:var(--muted);line-height:1.5}.meta strong{display:block;color:#e5e5e8;font-size:12px;font-weight:550;margin-top:4px}.dash-actions{display:flex;justify-content:space-between;align-items:center;gap:12px}.subtle{background:transparent;border:1px solid #35353b;color:#d0d0d4;border-radius:10px;padding:10px 13px;font-size:12px}.subtle:hover{border-color:#65656c}.link-button{background:none;border:0;color:#a8a8b0;font-size:12px;text-decoration:underline;text-underline-offset:3px;padding:8px}.link-button:hover{color:white}.notice{border:1px solid #f4676930;background:#f467690a;color:#aaa9b0;border-radius:11px;padding:11px 12px;font-size:11px;line-height:1.55}.footnote{margin-top:20px;color:#66666e;font-size:10px;line-height:1.6}.spin{display:inline-block;width:12px;height:12px;border:2px solid #ffffff55;border-top-color:white;border-radius:50%;vertical-align:-2px;animation:rotate .7s linear infinite;margin-right:7px}.title-spaced{margin-top:8px}.hint-spaced{margin-top:5px}.password-form{margin-top:18px}.logout-row{margin-top:22px}.change-title{font-size:13px;font-weight:650}@keyframes rotate{to{transform:rotate(360deg)}}
+    @media(max-width:720px){body{padding:12px}.shell{grid-template-columns:1fr;min-height:0}.brand{padding:20px 24px;border-right:0;border-bottom:1px solid #ffffff12;min-height:138px}.brand-copy{display:none}.brand-foot{margin-top:18px}.content{padding:28px 24px 32px}.topline{margin-bottom:25px}.meta{grid-template-columns:1fr 1fr}}
+    @media(max-width:390px){.topline{align-items:flex-start;gap:10px;flex-direction:column}.dash-head{flex-direction:column}}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <aside class="brand">
+      <div class="mark"><span class="mark-icon">F</span><span>FORFEIT</span></div>
+      <div class="brand-copy"><div class="eyebrow">Secure account</div><h1>Twoje konto.<br>Twoja licencja.</h1><p>Utwórz konto przy użyciu klucza licencyjnego, a następnie zaloguj się w aplikacji Forfeit.</p></div>
+      <div class="brand-foot">ACCOUNT PORTAL <span aria-hidden="true">·</span> 01</div>
+    </aside>
+    <section class="content">
+      <div id="auth-view">
+        <div class="topline"><span>Strefa użytkownika</span><div class="mode-switch"><button id="login-tab" type="button" aria-pressed="true">Logowanie</button><button id="register-tab" type="button" aria-pressed="false">Rejestracja</button></div></div>
+        <div id="login-panel">
+          <h2>Witaj ponownie</h2><p class="lede">Zaloguj się danymi powiązanymi z Twoją licencją.</p>
+          <form id="login-form" class="form" autocomplete="on">
+            <div class="field"><label for="login-user">Username</label><input id="login-user" name="username" autocomplete="username" minlength="3" maxlength="32" required placeholder="np. player_01"></div>
+            <div class="field"><label for="login-password">Hasło</label><input id="login-password" name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required placeholder="Twoje hasło"></div>
+            <button class="primary" type="submit">Zaloguj się</button><p id="login-status" class="status" role="status" aria-live="polite"></p>
+          </form>
+          <p class="footnote">Dane logowania wpisuj wyłącznie w oficjalnym portalu Forfeit.</p>
+        </div>
+        <div id="register-panel" class="hidden">
+          <h2>Utwórz konto</h2><p class="lede">Klucz licencyjny zostanie przypisany do tego konta.</p>
+          <form id="register-form" class="form" autocomplete="on">
+            <div class="field"><label for="reg-license">Klucz licencyjny</label><input id="reg-license" name="license_key" autocomplete="off" required minlength="4" maxlength="64" placeholder="Wklej swój klucz"></div>
+            <div class="field"><label for="reg-user">Username</label><input id="reg-user" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]+" placeholder="3–32 znaki: litery, cyfry, . _ -"><span class="hint">Username musi być unikalny.</span></div>
+            <div class="field"><label for="reg-password">Hasło</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="128" placeholder="Minimum 10 znaków"></div>
+            <div class="field"><label for="reg-confirm">Powtórz hasło</label><input id="reg-confirm" name="password_confirm" type="password" autocomplete="new-password" required minlength="10" maxlength="128" placeholder="Wpisz hasło ponownie"></div>
+            <button class="primary" type="submit">Utwórz konto</button><p id="register-status" class="status" role="status" aria-live="polite"></p>
+          </form>
+        </div>
+      </div>
+      <div id="account-view" class="hidden">
+        <div class="dash-head"><div><div class="eyebrow">Panel konta</div><h2 id="account-title" class="title-spaced">Twoje konto</h2></div><span class="badge"><span class="dot"></span><span id="license-status">Aktywna</span></span></div>
+        <div class="card"><div class="card-label">Licencja</div><div class="card-value" id="license-masked">••••••••</div><div class="meta"><div>Urządzenie<strong id="device-state">Nieprzypisane — aktywacja przy logowaniu w aplikacji</strong></div><div>Ważna do<strong id="license-expiry">Bez daty wygaśnięcia</strong></div></div></div>
+        <div class="notice">Licencja aktywuje się na urządzeniu podczas pierwszego logowania do aplikacji Forfeit.</div>
+        <hr class="divider">
+        <div class="dash-actions"><div><strong class="change-title">Zmiana hasła</strong><div class="hint hint-spaced">Po zmianie zaloguj się ponownie w aplikacji.</div></div><button id="show-password-form" class="subtle" type="button">Zmień hasło</button></div>
+        <form id="password-form" class="form hidden password-form">
+          <div class="field"><label for="current-password">Obecne hasło</label><input id="current-password" type="password" autocomplete="current-password" required minlength="10" maxlength="128"></div>
+          <div class="field"><label for="new-password">Nowe hasło</label><input id="new-password" type="password" autocomplete="new-password" required minlength="10" maxlength="128"></div>
+          <div class="field"><label for="new-confirm">Powtórz nowe hasło</label><input id="new-confirm" type="password" autocomplete="new-password" required minlength="10" maxlength="128"></div>
+          <button class="primary" type="submit">Zapisz nowe hasło</button><p id="password-status" class="status" role="status" aria-live="polite"></p>
+        </form>
+        <div class="dash-actions logout-row"><span id="session-label" class="hint">Sesja tylko na tym urządzeniu</span><button id="logout-button" class="link-button" type="button">Wyloguj</button></div>
+      </div>
+      <p id="portal-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <script>
+    'use strict';
+    const DEFAULT_API = 'https://license-server-zzfr.onrender.com';
+    const localHost = ['localhost', '127.0.0.1'].includes(location.hostname);
+    const API = localHost ? (location.port === '3000' ? location.origin : 'http://localhost:3000') : (location.origin === DEFAULT_API ? location.origin : DEFAULT_API);
+    let sessionToken = null;
+    const $ = (id) => document.getElementById(id);
+    const authView = $('auth-view'), accountView = $('account-view');
+    function setStatus(id, message, ok=false) { const el=$(id); el.textContent=message; el.classList.toggle('ok',ok); }
+    function selectMode(mode) {
+      const login=mode==='login'; $('login-panel').classList.toggle('hidden',!login); $('register-panel').classList.toggle('hidden',login);
+      $('login-tab').setAttribute('aria-pressed',String(login)); $('register-tab').setAttribute('aria-pressed',String(!login));
+    }
+    function messageFor(status) {
+      return ({invalid_credentials:'Nieprawidłowy username lub hasło.',invalid_input:'Sprawdź poprawność wpisanych danych.',
+        rate_limited:'Za dużo prób. Odczekaj chwilę i spróbuj ponownie.',license_unavailable:'Klucz jest nieprawidłowy, wykorzystany, cofnięty lub wygasł.',
+        account_or_license_exists:'Ten username lub klucz jest już przypisany do konta.',unauthorized:'Sesja wygasła. Zaloguj się ponownie.',
+        error:'Serwer nie mógł wykonać operacji.',network:'Nie udało się połączyć z serwerem licencji.',
+        invalid_response:'Serwer zwrócił nieprawidłową odpowiedź.',password_changed:'Hasło zostało zmienione. Zaloguj się ponownie.'})[status] || 'Operacja nie powiodła się.';
+    }
+    async function api(path, {method='GET', body, token=sessionToken}={}) {
+      const headers={Accept:'application/json'};
+      if(body!==undefined) headers['Content-Type']='application/json';
+      if(token) headers.Authorization='Bearer '+token;
+      let response;
+      try { response=await fetch(API+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',mode:'cors',referrerPolicy:'no-referrer'}); }
+      catch { throw new Error('network'); }
+      let data; try { data=await response.json(); } catch { throw new Error('invalid_response'); }
+      if(!response.ok) throw new Error(typeof data.status==='string'?data.status:'error');
+      return data;
+    }
+    function showAccount(data) {
+      authView.classList.add('hidden'); accountView.classList.remove('hidden');
+      $('account-title').textContent='Cześć, '+data.username;
+      $('license-masked').textContent=data.license.masked;
+      const state=data.license.status;
+      $('license-status').textContent=state==='active'?'Aktywna':state==='revoked'?'Cofnięta':'Wygasła';
+      $('device-state').textContent=data.license.bound?'Przypisana do urządzenia':'Nieprzypisana — aktywacja przy logowaniu w aplikacji';
+      $('license-expiry').textContent=data.license.expires_at?new Date(data.license.expires_at).toLocaleString('pl-PL'):'Bez daty wygaśnięcia';
+      if(state!=='active') { $('license-status').parentElement.style.color='var(--bad)'; }
+    }
+    async function enterAccount(token, username) {
+      sessionToken=token;
+      const data=await api('/account/me');
+      showAccount(data);
+      $('portal-status').textContent='';
+      if(username && data.username!==username) $('account-title').textContent='Cześć, '+data.username;
+    }
+    $('login-tab').addEventListener('click',()=>selectMode('login'));
+    $('register-tab').addEventListener('click',()=>selectMode('register'));
+    $('login-form').addEventListener('submit',async e=>{
+      e.preventDefault(); const button=e.currentTarget.querySelector('button[type=submit]'); button.disabled=true; button.innerHTML='<span class="spin"></span>Logowanie';
+      setStatus('login-status','');
+      try { const data=await api('/account/login',{method:'POST',body:{username:$('login-user').value.trim(),password:$('login-password').value},token:null}); $('login-password').value=''; await enterAccount(data.session_token,data.username); }
+      catch(err) { setStatus('login-status',messageFor(err.message)); $('login-password').value=''; }
+      finally { button.disabled=false; button.textContent='Zaloguj się'; }
+    });
+    $('register-form').addEventListener('submit',async e=>{
+      e.preventDefault(); const button=e.currentTarget.querySelector('button[type=submit]'); button.disabled=true; button.innerHTML='<span class="spin"></span>Tworzenie konta';
+      setStatus('register-status','');
+      const password=$('reg-password').value, confirm=$('reg-confirm').value;
+      if(password!==confirm) { setStatus('register-status','Hasła nie są identyczne.'); button.disabled=false; button.textContent='Utwórz konto'; return; }
+      try { const data=await api('/account/register',{method:'POST',token:null,body:{license_key:$('reg-license').value.trim(),username:$('reg-user').value.trim(),password,password_confirm:confirm}}); $('reg-password').value=''; $('reg-confirm').value=''; await enterAccount(data.session_token,data.username); }
+      catch(err) { setStatus('register-status',messageFor(err.message)); $('reg-password').value=''; $('reg-confirm').value=''; }
+      finally { button.disabled=false; button.textContent='Utwórz konto'; }
+    });
+    $('show-password-form').addEventListener('click',()=>{ $('password-form').classList.toggle('hidden'); $('password-status').textContent=''; });
+    $('password-form').addEventListener('submit',async e=>{
+      e.preventDefault(); const button=e.currentTarget.querySelector('button[type=submit]'); button.disabled=true; setStatus('password-status','');
+      const current=$('current-password').value, password=$('new-password').value, confirm=$('new-confirm').value;
+      if(password!==confirm) { setStatus('password-status','Nowe hasła nie są identyczne.'); button.disabled=false; return; }
+      try { await api('/account/change-password',{method:'POST',body:{current_password:current,new_password:password,new_password_confirm:confirm}}); sessionToken=null; $('password-form').reset(); $('password-form').classList.add('hidden'); accountView.classList.add('hidden'); authView.classList.remove('hidden'); selectMode('login'); $('login-user').value=$('account-title').textContent.replace('Cześć, ',''); setStatus('login-status',messageFor('password_changed'),true); }
+      catch(err) { setStatus('password-status',messageFor(err.message)); }
+      finally { $('current-password').value=''; $('new-password').value=''; $('new-confirm').value=''; button.disabled=false; }
+    });
+    $('logout-button').addEventListener('click',async()=>{ try { if(sessionToken) await api('/account/logout',{method:'POST'}); } catch {} sessionToken=null; accountView.classList.add('hidden'); authView.classList.remove('hidden'); $('login-password').value=''; setStatus('login-status','Wylogowano.',true); });
+    if(location.protocol==='file:') setStatus('portal-status','Otwórz portal przez adres HTTPS serwera (lub lokalny serwer). Przeglądarka blokuje bezpieczne logowanie z pliku file://.');
+  </script>
+</body>
+</html>
