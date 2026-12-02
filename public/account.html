@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex, nofollow, noarchive">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; img-src data:; font-src 'self'; connect-src 'self' https://license-server-zzfr.onrender.com http://localhost:3000; style-src 'sha256-Xzdp9E/Z9rt3u/rlUnwcRMqXDCuOfNCti9zRodIq2yk='; script-src 'sha256-2tuOHhdjXwW8xXhLWJgEL+ijCgXu4Gwme1mHVENy05A='">
   <title>Forfeit — konto i licencja</title>
   <style>
@@ -30,7 +31,7 @@
         <div id="login-panel">
           <h2>Witaj ponownie</h2><p class="lede">Zaloguj się danymi powiązanymi z Twoją licencją.</p>
           <form id="login-form" class="form" autocomplete="on">
-            <div class="field"><label for="login-user">Username</label><input id="login-user" name="username" autocomplete="username" minlength="3" maxlength="32" required placeholder="np. player_01"></div>
+            <div class="field"><label for="login-user">Username</label><input id="login-user" name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="32" required placeholder="np. player_01"></div>
             <div class="field"><label for="login-password">Hasło</label><input id="login-password" name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required placeholder="Twoje hasło"></div>
             <button class="primary" type="submit">Zaloguj się</button><p id="login-status" class="status" role="status" aria-live="polite"></p>
           </form>
@@ -39,8 +40,8 @@
         <div id="register-panel" class="hidden">
           <h2>Utwórz konto</h2><p class="lede">Klucz licencyjny zostanie przypisany do tego konta.</p>
           <form id="register-form" class="form" autocomplete="on">
-            <div class="field"><label for="reg-license">Klucz licencyjny</label><input id="reg-license" name="license_key" autocomplete="off" required minlength="4" maxlength="64" placeholder="Wklej swój klucz"></div>
-            <div class="field"><label for="reg-user">Username</label><input id="reg-user" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]+" placeholder="3–32 znaki: litery, cyfry, . _ -"><span class="hint">Username musi być unikalny.</span></div>
+            <div class="field"><label for="reg-license">Klucz licencyjny</label><input id="reg-license" name="license_key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required minlength="4" maxlength="64" placeholder="Wklej swój klucz"></div>
+            <div class="field"><label for="reg-user">Username</label><input id="reg-user" name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]+" placeholder="3–32 znaki: litery, cyfry, . _ -"><span class="hint">Username musi być unikalny.</span></div>
             <div class="field"><label for="reg-password">Hasło</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="128" placeholder="Minimum 10 znaków"></div>
             <div class="field"><label for="reg-confirm">Powtórz hasło</label><input id="reg-confirm" name="password_confirm" type="password" autocomplete="new-password" required minlength="10" maxlength="128" placeholder="Wpisz hasło ponownie"></div>
             <button class="primary" type="submit">Utwórz konto</button><p id="register-status" class="status" role="status" aria-live="polite"></p>
