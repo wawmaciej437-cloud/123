@@ -998,6 +998,14 @@ app.get('/admin/list-keys', requireAdmin, async (_req, res) => {
 
 app.get('/', (_req, res) => res.status(200).type('text/plain').send('OK'));
 
+// Diagnostyka: pozwala z poziomu przeglądarki/Postmana potwierdzić, że ten
+// serwer faktycznie odpowiada w protokole v2 (odpowiedzi podpisane RSA-PSS).
+// Nie ujawnia żadnych sekretów - wyłącznie numer protokołu.
+app.get('/version', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    return res.json({ status: 'ok', protocol: PROTOCOL_VERSION });
+});
+
 // Odpowiedzi dla nieprawidłowego JSON i nieobsłużonych ścieżek.
 app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
