@@ -117,7 +117,6 @@ app.use((req, res, next) => {
     res.set('X-Request-ID', requestId);
     res.on('finish', () => {
         const outcome = res.locals.accountOutcome ? ` result=${res.locals.accountOutcome}` : '';
-        console.info('[account-api]', requestId, req.method, req.path, res.statusCode, Date.now() - startedAt + 'ms');
         console.info('[account-api]', requestId, req.method, req.path, res.statusCode, Date.now() - startedAt + 'ms' + outcome);
     });
     next();
@@ -484,11 +483,9 @@ async function accountLogout(req, res) {
 async function accountAppLogin(req, res) {
     const body = req.body;
     if (!body || Object.keys(body).some((key) => !['username', 'password', 'hwid', 'nonce'].includes(key)) ||
-        !validUsername(body.username) || !validPassword(body.password) || !validHwid(body.hwid) || !validNonce(body.nonce))
         !validUsername(body.username) || !validPassword(body.password) || !validHwid(body.hwid) || !validNonce(body.nonce)) {
         res.locals.accountOutcome = 'invalid_input';
         return res.status(400).json({ status: 'invalid_input' });
-    if (await consumeAccountAuthLimits(req, body.username)) return res.status(429).json({ status: 'rate_limited' });
     }
     if (await consumeAccountAuthLimits(req, body.username)) {
         res.locals.accountOutcome = 'rate_limited';
@@ -508,13 +505,11 @@ async function accountAppLogin(req, res) {
         const passwordOk = passwordMatches(check.hash, account.password_hash); check.hash.fill(0);
         if (!passwordOk) {
             res.locals.accountOutcome = 'invalid_credentials';
-        if (!passwordOk) return res.status(401).json({ status: 'invalid_credentials' });
             return res.status(401).json({ status: 'invalid_credentials' });
         }
         const freshNonce = await rememberNonce(body.nonce);
         if (!freshNonce) {
             res.locals.accountOutcome = 'replayed';
-        if (!freshNonce) return res.status(400).json({ status: 'replayed' });
             return res.status(400).json({ status: 'replayed' });
         }
 
@@ -549,7 +544,6 @@ async function accountAppLogin(req, res) {
             result.exp, result.keyExp, { session_token: session.token });
     } catch (error) {
         res.locals.accountOutcome = 'error';
-        console.error('Account app login failure:', error.message);
         console.error('Account app login failure:', req.accountRequestId || '-', error.message);
         return res.status(500).json({ status: 'error' });
     }
@@ -579,13 +573,6 @@ async function accountAppHeartbeat(req, res) {
     }
 }
 
-app.post('/account/register', accountRegister);
-app.post('/account/login', accountLogin);
-app.get('/account/me', accountMe);
-app.post('/account/change-password', accountChangePassword);
-app.post('/account/logout', accountLogout);
-app.post('/account/app-login', accountAppLogin);
-app.post('/account/app-heartbeat', accountAppHeartbeat);
 app.post('/account/register', asyncRoute(accountRegister));
 app.post('/account/login', asyncRoute(accountLogin));
 app.get('/account/me', asyncRoute(accountMe));
@@ -1012,7 +999,6 @@ app.get('/admin/list-keys', requireAdmin, async (_req, res) => {
 app.get('/', (_req, res) => res.status(200).type('text/plain').send('OK'));
 
 // Odpowiedzi dla nieprawidłowego JSON i nieobsłużonych ścieżek.
-app.use((error, _req, res, _next) => {
 app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     if (error && (error.type === 'entity.too.large' || error.status === 413)) {
@@ -1024,7 +1010,6 @@ app.use((error, req, res, next) => {
         return res.status(400).json({ status: 'bad_json' });
     }
     if (res.locals) res.locals.accountOutcome = 'unhandled_error';
-    console.error('HTTP middleware failure:', error && error.message);
     console.error('HTTP middleware failure:', req.accountRequestId || '-', error && error.message);
     return res.status(500).json({ status: 'error' });
 });
@@ -1126,5 +1111,4 @@ initDb()
     .catch((error) => {
         console.error('Database initialization failed:', error.message);
         process.exit(1);
-    });
     });
