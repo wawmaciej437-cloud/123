@@ -108,6 +108,18 @@ app.use((req, res, next) => {
     next();
 });
 
+// Minimal account request telemetry: no username, password, license key, or token is logged.
+app.use((req, res, next) => {
+    if (!req.path.startsWith('/account/')) return next();
+    const requestId = crypto.randomUUID();
+    const startedAt = Date.now();
+    res.set('X-Request-ID', requestId);
+    res.on('finish', () => {
+        console.info('[account-api]', requestId, req.method, req.path, res.statusCode, Date.now() - startedAt + 'ms');
+    });
+    next();
+});
+
 // CORS - potrzebne WYŁĄCZNIE dla panelu admina (przeglądarka wysyła
 // Authorization: Bearer <ADMIN_SECRET> i musi przejść preflight OPTIONS).
 // Klient C++ (/activate, /verify) łączy się przez WinHTTP, nie przez
