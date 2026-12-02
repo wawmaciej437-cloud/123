@@ -113,9 +113,12 @@ app.use((req, res, next) => {
     if (!req.path.startsWith('/account/')) return next();
     const requestId = crypto.randomUUID();
     const startedAt = Date.now();
+    req.accountRequestId = requestId;
     res.set('X-Request-ID', requestId);
     res.on('finish', () => {
+        const outcome = res.locals.accountOutcome ? ` result=${res.locals.accountOutcome}` : '';
         console.info('[account-api]', requestId, req.method, req.path, res.statusCode, Date.now() - startedAt + 'ms');
+        console.info('[account-api]', requestId, req.method, req.path, res.statusCode, Date.now() - startedAt + 'ms' + outcome);
     });
     next();
 });
@@ -280,6 +283,15 @@ function authBearer(req) {
     return match ? match[1] : null;
 }
 
+// Express 4 does not forward rejected promises from async route handlers to
+// error middleware. Wrap account handlers so unexpected DB/runtime failures
+// produce a logged JSON 500 instead of leaving the client waiting to time out.
+function asyncRoute(handler) {
+    return (req, res, next) => {
+        Promise.resolve().then(() => handler(req, res, next)).catch(next);
+    };
+}
+
 async function hashPassword(password, salt = crypto.randomBytes(16)) {
     const derived = await scryptAsync(password, salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
     return { salt, hash: Buffer.from(derived) };
@@ -336,6 +348,8 @@ function signedAccountReply(res, status, nonce, hwid, keyHash, exp = 0, keyExp =
         v: PROTOCOL_VERSION, status, nonce, hwid, key_hash: keyHash,
         iat: Math.floor(Date.now() / 1000), exp, key_exp: keyExp
     });
+    // Safe diagnostic only: this value contains no username, password, key, or token.
+    res.locals.accountOutcome = status;
     return res.status(200).set('Cache-Control', 'no-store').json({ ...signed, ...extra });
 }
 
@@ -471,22 +485,38 @@ async function accountAppLogin(req, res) {
     const body = req.body;
     if (!body || Object.keys(body).some((key) => !['username', 'password', 'hwid', 'nonce'].includes(key)) ||
         !validUsername(body.username) || !validPassword(body.password) || !validHwid(body.hwid) || !validNonce(body.nonce))
+        !validUsername(body.username) || !validPassword(body.password) || !validHwid(body.hwid) || !validNonce(body.nonce)) {
+        res.locals.accountOutcome = 'invalid_input';
         return res.status(400).json({ status: 'invalid_input' });
     if (await consumeAccountAuthLimits(req, body.username)) return res.status(429).json({ status: 'rate_limited' });
+    }
+    if (await consumeAccountAuthLimits(req, body.username)) {
+        res.locals.accountOutcome = 'rate_limited';
+        return res.status(429).json({ status: 'rate_limited' });
+    }
     try {
         const found = await pool.query(
             `SELECT id, username, license_key, password_salt, password_hash FROM license_accounts WHERE username_ci = $1`,
             [body.username.toLowerCase()]);
         if (found.rowCount !== 1) {
             const fake = await hashPassword(body.password); fake.hash.fill(0); fake.salt.fill(0);
+            res.locals.accountOutcome = 'invalid_credentials';
             return res.status(401).json({ status: 'invalid_credentials' });
         }
         const account = found.rows[0];
         const check = await hashPassword(body.password, account.password_salt);
         const passwordOk = passwordMatches(check.hash, account.password_hash); check.hash.fill(0);
+        if (!passwordOk) {
+            res.locals.accountOutcome = 'invalid_credentials';
         if (!passwordOk) return res.status(401).json({ status: 'invalid_credentials' });
+            return res.status(401).json({ status: 'invalid_credentials' });
+        }
         const freshNonce = await rememberNonce(body.nonce);
+        if (!freshNonce) {
+            res.locals.accountOutcome = 'replayed';
         if (!freshNonce) return res.status(400).json({ status: 'replayed' });
+            return res.status(400).json({ status: 'replayed' });
+        }
 
         const result = await withTransaction(async (client) => {
             const selected = await client.query(
@@ -518,7 +548,9 @@ async function accountAppLogin(req, res) {
         return signedAccountReply(res, 'valid', body.nonce, body.hwid, sha256Hex(account.license_key),
             result.exp, result.keyExp, { session_token: session.token });
     } catch (error) {
+        res.locals.accountOutcome = 'error';
         console.error('Account app login failure:', error.message);
+        console.error('Account app login failure:', req.accountRequestId || '-', error.message);
         return res.status(500).json({ status: 'error' });
     }
 }
@@ -554,6 +586,13 @@ app.post('/account/change-password', accountChangePassword);
 app.post('/account/logout', accountLogout);
 app.post('/account/app-login', accountAppLogin);
 app.post('/account/app-heartbeat', accountAppHeartbeat);
+app.post('/account/register', asyncRoute(accountRegister));
+app.post('/account/login', asyncRoute(accountLogin));
+app.get('/account/me', asyncRoute(accountMe));
+app.post('/account/change-password', asyncRoute(accountChangePassword));
+app.post('/account/logout', asyncRoute(accountLogout));
+app.post('/account/app-login', asyncRoute(accountAppLogin));
+app.post('/account/app-heartbeat', asyncRoute(accountAppHeartbeat));
 app.get('/account', (_req, res) => {
     try {
         const page = require('fs').readFileSync(PORTAL_FILE, 'utf8');
@@ -974,13 +1013,19 @@ app.get('/', (_req, res) => res.status(200).type('text/plain').send('OK'));
 
 // Odpowiedzi dla nieprawidłowego JSON i nieobsłużonych ścieżek.
 app.use((error, _req, res, _next) => {
+app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
     if (error && (error.type === 'entity.too.large' || error.status === 413)) {
+        if (res.locals) res.locals.accountOutcome = 'payload_too_large';
         return res.status(413).json({ status: 'payload_too_large' });
     }
     if (error instanceof SyntaxError && error.status === 400 && 'body' in error) {
+        if (res.locals) res.locals.accountOutcome = 'bad_json';
         return res.status(400).json({ status: 'bad_json' });
     }
+    if (res.locals) res.locals.accountOutcome = 'unhandled_error';
     console.error('HTTP middleware failure:', error && error.message);
+    console.error('HTTP middleware failure:', req.accountRequestId || '-', error && error.message);
     return res.status(500).json({ status: 'error' });
 });
 
@@ -1081,4 +1126,5 @@ initDb()
     .catch((error) => {
         console.error('Database initialization failed:', error.message);
         process.exit(1);
+    });
     });
